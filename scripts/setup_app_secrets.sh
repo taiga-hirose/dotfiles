@@ -29,17 +29,35 @@ load "$HOME/.appstoreconnect/asc.env"
 CF_ENV="$HOME/.cloudflare/cloudflare.env"
 load "$CF_ENV"
 
+# Strip whitespace, line breaks and surrounding quotes picked up when pasting
+clean() { printf '%s' "$1" | tr -d '[:space:]' | sed -e 's/^["'"'"']//' -e 's/["'"'"']$//'; }
+# A Cloudflare account ID is 32 hex characters
+valid_account_id() { printf '%s' "$1" | grep -Eq '^[0-9a-fA-F]{32}$'; }
+
+CLOUDFLARE_API_TOKEN="$(clean "${CLOUDFLARE_API_TOKEN:-}")"
+CLOUDFLARE_ACCOUNT_ID="$(clean "${CLOUDFLARE_ACCOUNT_ID:-}")"
+if [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && ! valid_account_id "$CLOUDFLARE_ACCOUNT_ID"; then
+  echo "保存されている Cloudflare のアカウント ID の形が正しくありません（英数字32文字のはず）。入れ直します。"
+  CLOUDFLARE_API_TOKEN=""
+  CLOUDFLARE_ACCOUNT_ID=""
+fi
+
 # Ask for missing Cloudflare values on an interactive terminal and save them for next time
-if { [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; } && [ -t 0 ]; then
+if { [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; } && [ -t 0 ]; then
   echo "Cloudflare の値がまだ保存されていません。貼り付けて Enter を押してください（入力した文字は表示されません）。"
   echo "空のまま Enter を押すと、Cloudflare はとばします。"
   echo "・トークン：Cloudflare の右上のアイコン →「My Profile」→「API Tokens」で作ったもの"
   echo "・アカウント ID：Cloudflare の「Workers & Pages」の画面の右側にある「Account ID」"
   read -rsp "Cloudflare のトークン：" CLOUDFLARE_API_TOKEN; echo
-  if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+  CLOUDFLARE_API_TOKEN="$(clean "$CLOUDFLARE_API_TOKEN")"
+  CLOUDFLARE_ACCOUNT_ID=""
+  while [ -n "$CLOUDFLARE_API_TOKEN" ]; do
     read -rsp "Cloudflare のアカウント ID：" CLOUDFLARE_ACCOUNT_ID; echo
-  fi
-  if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+    CLOUDFLARE_ACCOUNT_ID="$(clean "$CLOUDFLARE_ACCOUNT_ID")"
+    if [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || valid_account_id "$CLOUDFLARE_ACCOUNT_ID"; then break; fi
+    echo "アカウント ID は英数字32文字です（${#CLOUDFLARE_ACCOUNT_ID}文字が入力されました）。もう一度貼り付けてください。"
+  done
+  if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
     mkdir -p "$(dirname "$CF_ENV")"
     (umask 077; printf 'CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=%s\n' "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_ACCOUNT_ID" > "$CF_ENV")
     chmod 600 "$CF_ENV"
@@ -60,7 +78,7 @@ for repo in "$@"; do
     echo "app-store をスキップ：~/.appstoreconnect/asc.env の ASC_KEY_ID・ASC_ISSUER_ID・ASC_KEY_PATH（.p8 の場所）を確認してください"
   fi
 
-  if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+  if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
     gh api -X PUT "repos/$repo/environments/cloudflare" >/dev/null
     gh secret set CLOUDFLARE_API_TOKEN  --env cloudflare --repo "$repo" --body "$CLOUDFLARE_API_TOKEN"
     gh secret set CLOUDFLARE_ACCOUNT_ID --env cloudflare --repo "$repo" --body "$CLOUDFLARE_ACCOUNT_ID"

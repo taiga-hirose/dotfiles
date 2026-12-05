@@ -13,6 +13,11 @@
 - 主に素のHTML/CSS/JSとPythonを使う。技術構成はプロジェクトごとに異なるため、各リポジトリの既存の構成・書き方に合わせる
 - フレームワークやツールの選定は、プロジェクト内の既存設定（package.json、requirements.txt等）を優先する
 
+## コマンドの実行
+- コマンドの実行は基本 Claude が行う。ユーザーはコマンドに不慣れなので、手順を説明して実行を任せない
+- ユーザーに頼むのは、Claude の環境では実行できないもの（Mac にしかないファイル・秘密の値の入力・Apple や Cloudflare の画面での操作）だけ。その場合もコピペで動く1行のコマンドにする
+- GitHub Actions の結果は Claude が自分で確認する（クラウド環境では `curl https://api.github.com/repos/<owner>/<repo>/actions/runs` などで読める）。「できたっぽい」で済ませず、成功を確認してから報告する
+
 ## 検証
 - 変更後は必ずテストまたはビルドを実行し、結果を報告する
 - テストやビルドの仕組みがない場合は、その旨を伝える
@@ -30,5 +35,5 @@
   ```bash
   ~/dotfiles/scripts/setup_app_secrets.sh taiga-hirose/<repo>
   ```
-  - ユーザーはコマンドに不慣れなので、手順はコピペで実行できるコマンドだけで示す。Cloudflare の値が未保存なら実行時に質問され、貼り付けるだけで `~/.cloudflare/cloudflare.env` に保存される（値はチャットに貼らせない）
+  - Cloudflare の値が未保存・不正なら実行時に質問され、貼り付けるだけで `~/.cloudflare/cloudflare.env` に保存される（値はチャットに貼らせない）
   - `~/.appstoreconnect/asc.env` と `~/.cloudflare/cloudflare.env` から読み、Environment `app-store`（`ASC_KEY_ID`・`ASC_ISSUER_ID`・`ASC_KEY_P8`）と `cloudflare`（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`）を作って登録する
