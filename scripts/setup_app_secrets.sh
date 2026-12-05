@@ -8,11 +8,12 @@
 # Values are read from (an environment variable already set in the shell is overridden by the file):
 #   ~/.appstoreconnect/asc.env    ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH (path to AuthKey_XXXX.p8)
 #   ~/.cloudflare/cloudflare.env  CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
-# A group whose values are missing is skipped with a message.
+# If the Cloudflare values are missing, they are asked for (hidden input) and saved to that file.
+# A group whose values are still missing is skipped with a message.
 set -euo pipefail
 
 if [ $# -lt 1 ]; then
-  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 fi
 
@@ -25,7 +26,26 @@ load() {
   fi
 }
 load "$HOME/.appstoreconnect/asc.env"
-load "$HOME/.cloudflare/cloudflare.env"
+CF_ENV="$HOME/.cloudflare/cloudflare.env"
+load "$CF_ENV"
+
+# Ask for missing Cloudflare values on an interactive terminal and save them for next time
+if { [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; } && [ -t 0 ]; then
+  echo "Cloudflare の値がまだ保存されていません。貼り付けて Enter を押してください（入力した文字は表示されません）。"
+  echo "空のまま Enter を押すと、Cloudflare はとばします。"
+  echo "・トークン：Cloudflare の右上のアイコン →「My Profile」→「API Tokens」で作ったもの"
+  echo "・アカウント ID：Cloudflare の「Workers & Pages」の画面の右側にある「Account ID」"
+  read -rsp "Cloudflare のトークン：" CLOUDFLARE_API_TOKEN; echo
+  if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+    read -rsp "Cloudflare のアカウント ID：" CLOUDFLARE_ACCOUNT_ID; echo
+  fi
+  if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+    mkdir -p "$(dirname "$CF_ENV")"
+    (umask 077; printf 'CLOUDFLARE_API_TOKEN=%s\nCLOUDFLARE_ACCOUNT_ID=%s\n' "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_ACCOUNT_ID" > "$CF_ENV")
+    chmod 600 "$CF_ENV"
+    echo "保存しました：$CF_ENV（次からは聞きません）"
+  fi
+fi
 
 for repo in "$@"; do
   echo "== $repo"
@@ -45,7 +65,7 @@ for repo in "$@"; do
     gh secret set CLOUDFLARE_API_TOKEN  --env cloudflare --repo "$repo" --body "$CLOUDFLARE_API_TOKEN"
     gh secret set CLOUDFLARE_ACCOUNT_ID --env cloudflare --repo "$repo" --body "$CLOUDFLARE_ACCOUNT_ID"
   else
-    echo "cloudflare をスキップ：~/.cloudflare/cloudflare.env に CLOUDFLARE_API_TOKEN・CLOUDFLARE_ACCOUNT_ID を書いてください"
+    echo "Cloudflare はとばしました（もう一度このスクリプトを実行すると、値を聞かれます）"
   fi
 done
 

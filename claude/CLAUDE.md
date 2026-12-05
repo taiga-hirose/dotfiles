@@ -30,4 +30,5 @@
   ```bash
   ~/dotfiles/scripts/setup_app_secrets.sh taiga-hirose/<repo>
   ```
+  - ユーザーはコマンドに不慣れなので、手順はコピペで実行できるコマンドだけで示す。Cloudflare の値が未保存なら実行時に質問され、貼り付けるだけで `~/.cloudflare/cloudflare.env` に保存される（値はチャットに貼らせない）
   - `~/.appstoreconnect/asc.env` と `~/.cloudflare/cloudflare.env` から読み、Environment `app-store`（`ASC_KEY_ID`・`ASC_ISSUER_ID`・`ASC_KEY_P8`）と `cloudflare`（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`）を作って登録する
