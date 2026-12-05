@@ -22,3 +22,12 @@
 
 ## 環境
 - 開発環境はMac（コマンドはmacOS前提で書く）
+
+## iOSアプリ（ちりつも・やったか・まいとし日記・実績ハンター共通）
+- SwiftUI＋XcodeGen（`project.yml`、`.xcodeproj` はコミットしない）。リリースは `scripts/release.sh [--submit] [--whats-new FILE]` と `scripts/asc_submit.py`、キーは `~/.appstoreconnect/asc.env`
+- GitHub Actions：`CI`（シミュレータでテスト）、`Release to App Store`（Environment `app-store`）、`Store listing`（`store/ja/*.txt` とスクショを反映）、`Site`（`site/` を Cloudflare Pages、Environment `cloudflare`）。新しいアプリはまいとし日記・実績ハンターの構成を写して作る
+- 個人アカウントにはリポジトリをまたぐ Actions の Secrets が無い。新しいリポジトリを作ったら、Secrets の登録として次を必ず提示する（Mac で実行）
+  ```bash
+  ~/dotfiles/scripts/setup_app_secrets.sh taiga-hirose/<repo>
+  ```
+  - `~/.appstoreconnect/asc.env` と `~/.cloudflare/cloudflare.env` から読み、Environment `app-store`（`ASC_KEY_ID`・`ASC_ISSUER_ID`・`ASC_KEY_P8`）と `cloudflare`（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`）を作って登録する
