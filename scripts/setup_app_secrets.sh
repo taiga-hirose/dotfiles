@@ -33,6 +33,12 @@ load "$CF_ENV"
 clean() { printf '%s' "$1" | tr -d '[:space:]' | sed -e 's/^["'"'"']//' -e 's/["'"'"']$//'; }
 # A Cloudflare account ID is 32 hex characters
 valid_account_id() { printf '%s' "$1" | grep -Eq '^[0-9a-fA-F]{32}$'; }
+# Ask Cloudflare whether the token is real and active (user-owned or account-owned token)
+valid_token() {
+  local token="$1" account="${2:-}"
+  curl -fsS -H "Authorization: Bearer $token" https://api.cloudflare.com/client/v4/user/tokens/verify 2>/dev/null | grep -q '"status":"active"' && return 0
+  [ -n "$account" ] && curl -fsS -H "Authorization: Bearer $token" "https://api.cloudflare.com/client/v4/accounts/$account/tokens/verify" 2>/dev/null | grep -q '"status":"active"'
+}
 
 CLOUDFLARE_API_TOKEN="$(clean "${CLOUDFLARE_API_TOKEN:-}")"
 CLOUDFLARE_ACCOUNT_ID="$(clean "${CLOUDFLARE_ACCOUNT_ID:-}")"
@@ -41,21 +47,33 @@ if [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && ! valid_account_id "$CLOUDFLARE_ACCOUNT_ID
   CLOUDFLARE_API_TOKEN=""
   CLOUDFLARE_ACCOUNT_ID=""
 fi
+if [ -n "$CLOUDFLARE_API_TOKEN" ] && ! valid_token "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_ACCOUNT_ID"; then
+  echo "保存されている Cloudflare のトークンが使えません（トークン以外の値か、無効になったトークンです）。入れ直します。"
+  CLOUDFLARE_API_TOKEN=""
+fi
 
 # Ask for missing Cloudflare values on an interactive terminal and save them for next time
 if { [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; } && [ -t 0 ]; then
   echo "Cloudflare の値がまだ保存されていません。貼り付けて Enter を押してください（入力した文字は表示されません）。"
   echo "空のまま Enter を押すと、Cloudflare はとばします。"
-  echo "・トークン：Cloudflare の右上のアイコン →「My Profile」→「API Tokens」で作ったもの"
-  echo "・アカウント ID：Cloudflare の「Workers & Pages」の画面の右側にある「Account ID」"
-  read -rsp "Cloudflare のトークン：" CLOUDFLARE_API_TOKEN; echo
-  CLOUDFLARE_API_TOKEN="$(clean "$CLOUDFLARE_API_TOKEN")"
-  CLOUDFLARE_ACCOUNT_ID=""
-  while [ -n "$CLOUDFLARE_API_TOKEN" ]; do
+  echo "・アカウント ID：Cloudflare の「Workers & Pages」の画面の右側にある「Account ID」（英数字32文字）"
+  echo "・トークン：Cloudflare の右上のアイコン →「My Profile」→「API Tokens」で作ったときに一度だけ表示される長い文字列"
+  # Account ID first: it is needed to verify account-owned tokens
+  while [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; do
     read -rsp "Cloudflare のアカウント ID：" CLOUDFLARE_ACCOUNT_ID; echo
     CLOUDFLARE_ACCOUNT_ID="$(clean "$CLOUDFLARE_ACCOUNT_ID")"
-    if [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || valid_account_id "$CLOUDFLARE_ACCOUNT_ID"; then break; fi
+    [ -z "$CLOUDFLARE_ACCOUNT_ID" ] && break
+    valid_account_id "$CLOUDFLARE_ACCOUNT_ID" && break
     echo "アカウント ID は英数字32文字です（${#CLOUDFLARE_ACCOUNT_ID}文字が入力されました）。もう一度貼り付けてください。"
+    CLOUDFLARE_ACCOUNT_ID=""
+  done
+  while [ -n "$CLOUDFLARE_ACCOUNT_ID" ] && [ -z "$CLOUDFLARE_API_TOKEN" ]; do
+    read -rsp "Cloudflare のトークン：" CLOUDFLARE_API_TOKEN; echo
+    CLOUDFLARE_API_TOKEN="$(clean "$CLOUDFLARE_API_TOKEN")"
+    [ -z "$CLOUDFLARE_API_TOKEN" ] && break
+    valid_token "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_ACCOUNT_ID" && break
+    echo "このトークンは Cloudflare に確認したところ使えませんでした。「API Tokens」で作ったときに一度だけ表示される長い文字列を貼ってください。"
+    CLOUDFLARE_API_TOKEN=""
   done
   if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
     mkdir -p "$(dirname "$CF_ENV")"
