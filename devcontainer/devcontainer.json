@@ -1,0 +1,16 @@
+{
+  "name": "__NAME__",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-ceintl.vscode-language-pack-ja",
+        "anthropic.claude-code",
+        "ritwickdey.liveserver",
+        "github.codespaces",
+        "github.github-vscode-theme",
+        "github.vscode-pull-request-github"
+      ]
+    }
+  }
+}

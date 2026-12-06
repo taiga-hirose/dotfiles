@@ -25,6 +25,14 @@
 ## Git
 - コミットメッセージは日本語で、変更内容がわかるように書く
 
+## 新しいリポジトリ
+- リポジトリを作ったら、共通の devcontainer（`~/dotfiles/devcontainer/devcontainer.json`）を必ず反映する。gh で直接コミットするのでクローン不要
+  ```bash
+  ~/dotfiles/scripts/apply_devcontainer.sh taiga-hirose/<repo>
+  ```
+  - 対象リポジトリに書き込める環境なら Claude が実行する（`~/dotfiles` が無ければ一時的にクローンして使う）。Codespace のトークンは開いているリポジトリにしか書けないので、他のリポジトリが対象のときは上の1行を Mac で実行するよう提示する
+  - 雛形を変えたら、既存リポジトリにも同じスクリプトで反映する（内容が同じなら何もしない）
+
 ## 環境
 - 開発環境はMac（コマンドはmacOS前提で書く）
 
