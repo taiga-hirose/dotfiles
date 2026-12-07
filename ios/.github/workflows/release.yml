@@ -1,0 +1,46 @@
+# Shared by the iOS app repos; the source of truth is ios/.github/workflows/release.yml in taiga-hirose/dotfiles.
+name: Release to App Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      whats_new:
+        description: TestFlight の「テスト内容」
+        required: false
+        default: 動作確認用のビルドです。
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-latest
+    environment: app-store
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Write App Store Connect key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8" >> "$GITHUB_ENV"
+
+      - name: Build and upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          WHATS_NEW: ${{ inputs.whats_new }}
+        run: |
+          printf '%s\n' "$WHATS_NEW" > "$RUNNER_TEMP/whats_new.txt"
+          scripts/release.sh --whats-new "$RUNNER_TEMP/whats_new.txt"

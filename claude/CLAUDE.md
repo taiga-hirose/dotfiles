@@ -39,7 +39,13 @@
 
 ## iOSアプリ（ちりつも・やったか・まいとし日記・実績ハンター共通）
 - SwiftUI＋XcodeGen（`project.yml`、`.xcodeproj` はコミットしない）。リリースは `scripts/release.sh [--submit] [--whats-new FILE]` と `scripts/asc_submit.py`、キーは `~/.appstoreconnect/asc.env`
-- GitHub Actions：`CI`（シミュレータでテスト）、`Release to App Store`（Environment `app-store`）、`Store listing`（`store/ja/*.txt` とスクショを反映）、`Site`（`site/` を Cloudflare Pages、Environment `cloudflare`）。新しいアプリはまいとし日記・実績ハンターの構成を写して作る
+- GitHub Actions：`CI`（シミュレータでテスト）、`Release to App Store`（Environment `app-store`）、`Store listing`（`store/ja/*.txt` とスクショを反映）、`Site`（`site/` を Cloudflare Pages、Environment `cloudflare`）
+- `CI`・`Release to App Store` のワークフローと `scripts/release.sh`・`scripts/asc_submit.py` は dotfiles の `ios/` が雛形（プロジェクト名・スキーム・Bundle ID は `project.yml` から読むので全アプリ共通）。新しいアプリでは自分で書かず、次で反映する。既存の内容と違うファイルは `--force` を付けない限り上書きしない
+  ```bash
+  ~/dotfiles/scripts/apply_ios_release.sh taiga-hirose/<repo>
+  ```
+  - Codespace からは他の非公開リポジトリ（既存アプリ）が読めないので、既存アプリを写す前提にしない。共通にしたいものは dotfiles（公開）に置く
+  - 雛形を直したら dotfiles に push し、同じスクリプトで各アプリへ反映する
 - 個人アカウントにはリポジトリをまたぐ Actions の Secrets が無い。新しいリポジトリを作ったら、Secrets の登録として次を必ず提示する（Mac で実行）
   ```bash
   ~/dotfiles/scripts/setup_app_secrets.sh taiga-hirose/<repo>
