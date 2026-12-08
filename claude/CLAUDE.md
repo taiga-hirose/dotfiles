@@ -39,6 +39,7 @@
 
 ## iOSアプリ（ちりつも・やったか・まいとし日記・実績ハンター共通）
 - SwiftUI＋XcodeGen（`project.yml`、`.xcodeproj` はコミットしない）。リリースは `scripts/release.sh [--submit] [--whats-new FILE]` と `scripts/asc_submit.py`、キーは `~/.appstoreconnect/asc.env`
+- App Review の連絡先は Mac の `~/.appstoreconnect/asc.env` の `ASC_REVIEW_*`（値はチャットに出さない）、審査メモは各リポジトリの `store/review_notes.txt`（英語）。`release.sh` が毎回 App Store のバージョンに入れる。入れ直すときは `scripts/asc_submit.py review --bundle-id <ID>`
 - GitHub Actions：`CI`（シミュレータでテスト）、`Release to App Store`（Environment `app-store`）、`Store listing`（`store/ja/*.txt` とスクショを反映）、`Site`（`site/` を Cloudflare Pages、Environment `cloudflare`）
 - `CI`・`Release to App Store` のワークフローと `scripts/release.sh`・`scripts/asc_submit.py` は dotfiles の `ios/` が雛形（プロジェクト名・スキーム・Bundle ID は `project.yml` から読むので全アプリ共通）。新しいアプリでは自分で書かず、次で反映する。既存の内容と違うファイルは `--force` を付けない限り上書きしない
   ```bash

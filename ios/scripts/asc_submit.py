@@ -9,8 +9,12 @@ Commands:
   testflight --bundle-id ID --build-number N [--whats-new FILE]
                                             Wait for the uploaded build, set "What to Test",
                                             and make it available to an internal TestFlight group.
+                                            Also fills in App Review information (see `review`).
+  review     --bundle-id ID                 Set the App Review contact (ASC_REVIEW_* in asc.env) and the
+                                            notes (store/review_notes.txt) on the editable App Store version.
 
 Environment: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH (path to AuthKey_XXXX.p8).
+Optional: ASC_REVIEW_FIRST_NAME, ASC_REVIEW_LAST_NAME, ASC_REVIEW_EMAIL, ASC_REVIEW_PHONE (+81 ...).
 Requires: pyjwt, cryptography, pyyaml.
 """
 import argparse
@@ -223,6 +227,54 @@ def ensure_internal_group(app_id, build_id):
                 log(f"テスターを追加できませんでした（{attrs['username']}、{e.status}）")
 
 
+REVIEW_ENV = {
+    "contactFirstName": "ASC_REVIEW_FIRST_NAME",
+    "contactLastName": "ASC_REVIEW_LAST_NAME",
+    "contactEmail": "ASC_REVIEW_EMAIL",
+    "contactPhone": "ASC_REVIEW_PHONE",
+}
+REVIEW_NOTES_PATH = "store/review_notes.txt"
+EDITABLE_STATES = {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY"}
+
+
+def set_review_details(app_id):
+    """Fill in App Review information on the version being prepared. Skips quietly if not configured."""
+    attrs = {key: os.environ[env] for key, env in REVIEW_ENV.items() if os.environ.get(env)}
+    if len(attrs) < len(REVIEW_ENV):
+        log("審査の連絡先（ASC_REVIEW_*）が asc.env に無いので、App Review の情報は入れません")
+        return
+    if os.path.exists(REVIEW_NOTES_PATH):
+        with open(REVIEW_NOTES_PATH, encoding="utf-8") as f:
+            notes = f.read().strip()
+        if notes:
+            attrs["notes"] = notes
+    versions = call("GET", f"/v1/apps/{app_id}/appStoreVersions", {"filter[platform]": "IOS", "limit": 10})["data"]
+    version = next((v for v in versions if v["attributes"]["appStoreState"] in EDITABLE_STATES), None)
+    if version is None:
+        log("編集できる App Store のバージョンが無いので、App Review の情報は入れません")
+        return
+    detail = call("GET", f"/v1/appStoreVersions/{version['id']}/appStoreReviewDetail").get("data")
+    if detail:
+        if not detail["attributes"].get("demoAccountName"):
+            attrs["demoAccountRequired"] = False
+        call("PATCH", f"/v1/appStoreReviewDetails/{detail['id']}", body={"data": {
+            "type": "appStoreReviewDetails", "id": detail["id"], "attributes": attrs}})
+    else:
+        attrs["demoAccountRequired"] = False
+        call("POST", "/v1/appStoreReviewDetails", body={"data": {
+            "type": "appStoreReviewDetails", "attributes": attrs,
+            "relationships": {"appStoreVersion": {"data": {"type": "appStoreVersions", "id": version["id"]}}}}})
+    log(f"App Review の情報を入れました（バージョン {version['attributes']['versionString']}"
+        + ("、メモあり）" if "notes" in attrs else "、メモなし）"))
+
+
+def review(bundle_id):
+    app = find_app(bundle_id)
+    if app is None:
+        sys.exit(f"アプリが見つかりません: {bundle_id}")
+    set_review_details(app["id"])
+
+
 def testflight(bundle_id, build_number, whats_new_path):
     app = find_app(bundle_id)
     if app is None:
@@ -234,6 +286,7 @@ def testflight(bundle_id, build_number, whats_new_path):
         if text:
             set_whats_new(build["id"], text)
     ensure_internal_group(app["id"], build["id"])
+    set_review_details(app["id"])
     log(f"TestFlight で配信できる状態になりました（ビルド {build_number}）")
 
 
@@ -249,6 +302,8 @@ def main():
     t.add_argument("--bundle-id", required=True)
     t.add_argument("--build-number", required=True)
     t.add_argument("--whats-new")
+    r = sub.add_parser("review")
+    r.add_argument("--bundle-id", required=True)
     args = parser.parse_args()
 
     if args.command == "config":
@@ -267,6 +322,8 @@ def main():
             prepare(args.bundle_id, args.name)
         elif args.command == "testflight":
             testflight(args.bundle_id, args.build_number, args.whats_new)
+        elif args.command == "review":
+            review(args.bundle_id)
     except ApiError as e:
         sys.exit(f"App Store Connect API エラー: {e}")
 
