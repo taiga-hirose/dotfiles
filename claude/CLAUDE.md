@@ -16,7 +16,7 @@
 ## コマンドの実行
 - コマンドの実行は基本 Claude が行う。ユーザーはコマンドに不慣れなので、手順を説明して実行を任せない
 - ユーザーに頼むのは、Claude の環境では実行できないもの（Mac にしかないファイル・秘密の値の入力・Apple や Cloudflare の画面での操作）だけ。その場合もコピペで動く1行のコマンドにする
-- GitHub Actions の結果は Claude が自分で確認する（クラウド環境では `curl https://api.github.com/repos/<owner>/<repo>/actions/runs` などで読める）。「できたっぽい」で済ませず、成功を確認してから報告する
+- GitHub Actions は使わない。ビルドやテストは手元（Mac）で Claude が実行し、「できたっぽい」で済ませず、成功を確認してから報告する
 
 ## 検証
 - 変更後は必ずテストまたはビルドを実行し、結果を報告する
@@ -40,16 +40,10 @@
 ## iOSアプリ（ちりつも・やったか・まいとし日記・実績ハンター共通）
 - SwiftUI＋XcodeGen（`project.yml`、`.xcodeproj` はコミットしない）。リリースは `scripts/release.sh [--submit] [--whats-new FILE]` と `scripts/asc_submit.py`、キーは `~/.appstoreconnect/asc.env`
 - App Review の連絡先は Mac の `~/.appstoreconnect/asc.env` の `ASC_REVIEW_*`（値はチャットに出さない）、審査メモは各リポジトリの `store/review_notes.txt`（英語）。`release.sh` が毎回 App Store のバージョンに入れる。入れ直すときは `scripts/asc_submit.py review --bundle-id <ID>`
-- GitHub Actions：`CI`（シミュレータでテスト）、`Release to App Store`（Environment `app-store`）、`Store listing`（`store/ja/*.txt` とスクショを反映）、`Site`（`site/` を Cloudflare Pages、Environment `cloudflare`）
-- `CI`・`Release to App Store` のワークフローと `scripts/release.sh`・`scripts/asc_submit.py` は dotfiles の `ios/` が雛形（プロジェクト名・スキーム・Bundle ID は `project.yml` から読むので全アプリ共通）。新しいアプリでは自分で書かず、次で反映する。既存の内容と違うファイルは `--force` を付けない限り上書きしない
+- GitHub Actions は使わない（ワークフローも Secrets も作らない）。ビルドとテストは Mac のシミュレーター（`xcodegen generate` → `xcodebuild test`）で行い、リリースは `scripts/release.sh` を手元で実行する
+- `scripts/release.sh`・`scripts/asc_submit.py` は dotfiles の `ios/` が雛形（プロジェクト名・スキーム・Bundle ID は `project.yml` から読むので全アプリ共通）。新しいアプリでは自分で書かず、次で反映する。既存の内容と違うファイルは `--force` を付けない限り上書きしない
   ```bash
   ~/dotfiles/scripts/apply_ios_release.sh taiga-hirose/<repo>
   ```
   - Codespace からは他の非公開リポジトリ（既存アプリ）が読めないので、既存アプリを写す前提にしない。共通にしたいものは dotfiles（公開）に置く
   - 雛形を直したら dotfiles に push し、同じスクリプトで各アプリへ反映する
-- 個人アカウントにはリポジトリをまたぐ Actions の Secrets が無い。新しいリポジトリを作ったら、Secrets の登録として次を必ず提示する（Mac で実行）
-  ```bash
-  ~/dotfiles/scripts/setup_app_secrets.sh taiga-hirose/<repo>
-  ```
-  - Cloudflare の値が未保存・不正なら実行時に質問され、貼り付けるだけで `~/.cloudflare/cloudflare.env` に保存される（値はチャットに貼らせない）
-  - `~/.appstoreconnect/asc.env` と `~/.cloudflare/cloudflare.env` から読み、Environment `app-store`（`ASC_KEY_ID`・`ASC_ISSUER_ID`・`ASC_KEY_P8`）と `cloudflare`（`CLOUDFLARE_API_TOKEN`・`CLOUDFLARE_ACCOUNT_ID`）を作って登録する
