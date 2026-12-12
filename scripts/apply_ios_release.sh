@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Commit the shared iOS release/CI files (everything under ios/ in this repo) to GitHub repos
+# Commit the shared iOS release files (everything under ios/ in this repo) to GitHub repos
 # through the GitHub API, in one commit per repo, so no clone is needed. Executable bits are kept.
 #   ios/scripts/release.sh            -> scripts/release.sh
 #   ios/scripts/asc_submit.py         -> scripts/asc_submit.py
-#   ios/.github/workflows/ci.yml      -> .github/workflows/ci.yml
-#   ios/.github/workflows/release.yml -> .github/workflows/release.yml
 # A file that is missing is added and a file that already matches is left as is. A file that exists
 # with different content is NOT overwritten unless --force is given (older apps have their own).
 #
