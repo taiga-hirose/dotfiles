@@ -4,14 +4,16 @@
 # Project name, scheme and bundle ID are read from project.yml.
 #
 # Usage: scripts/release.sh [--submit] [--whats-new FILE]
-#   --whats-new FILE  Text for TestFlight "What to Test" (Japanese).
-#   --submit          Submit for App Review (not implemented yet).
+#   --whats-new FILE  Text for TestFlight "What to Test" and, with --submit, the App Store "What's New" (Japanese).
+#   --submit          After TestFlight, submit the version (MARKETING_VERSION in project.yml) for App Review.
+#                     Needs --whats-new. Released automatically once approved.
 #
 # Needs macOS with Xcode, xcodegen and python3.
 # Credentials: ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH, from the environment or ~/.appstoreconnect/asc.env.
 # BUILD_NUMBER defaults to the current UTC time (YYYYMMDDHHMM). DEVELOPMENT_TEAM is looked up when unset.
 set -euo pipefail
 
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/.."
 
 SUBMIT=0
@@ -21,13 +23,17 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --submit) SUBMIT=1; shift ;;
     --whats-new) WHATS_NEW="$2"; shift 2 ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "不明なオプション: $1" >&2; exit 1 ;;
   esac
 done
 
-if [ "$SUBMIT" = 1 ]; then
-  echo "--submit（審査への提出）はまだ実装していません。" >&2
+if [ -n "$WHATS_NEW" ] && [ ! -s "$WHATS_NEW" ]; then
+  echo "--whats-new のファイルが無いか空です: $WHATS_NEW" >&2
+  exit 1
+fi
+if [ "$SUBMIT" = 1 ] && [ -z "$WHATS_NEW" ]; then
+  echo "--submit には --whats-new（このバージョンの新機能）が必要です。" >&2
   exit 1
 fi
 
@@ -55,6 +61,8 @@ TEAM_ID="${DEVELOPMENT_TEAM:-$($ASC team-id)}"
 echo "Team ID: $TEAM_ID / ビルド番号: $BUILD_NUMBER"
 
 $ASC prepare --bundle-id "$BUNDLE_ID" --name "$PROJECT_NAME"
+# Before the long build: an approved version number can't take new builds.
+$ASC check-version --bundle-id "$BUNDLE_ID" --version "$MARKETING_VERSION"
 
 xcodegen generate
 
@@ -105,3 +113,8 @@ if [ -n "$WHATS_NEW" ]; then
   TESTFLIGHT_ARGS+=(--whats-new "$WHATS_NEW")
 fi
 $ASC "${TESTFLIGHT_ARGS[@]}"
+
+if [ "$SUBMIT" = 1 ]; then
+  $ASC submit --bundle-id "$BUNDLE_ID" --build-number "$BUILD_NUMBER" \
+    --version "$MARKETING_VERSION" --whats-new "$WHATS_NEW"
+fi

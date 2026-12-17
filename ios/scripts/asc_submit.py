@@ -12,6 +12,14 @@ Commands:
                                             Also fills in App Review information (see `review`).
   review     --bundle-id ID                 Set the App Review contact (ASC_REVIEW_* in asc.env) and the
                                             notes (store/review_notes.txt) on the editable App Store version.
+  check-version --bundle-id ID --version V  Stop if V is not higher than a version already approved
+                                            (App Store Connect refuses builds for a closed version).
+  submit     --bundle-id ID --build-number N --version V --whats-new FILE [--dry-run]
+                                            Get App Store version V ready (create it, or reuse the one being
+                                            edited), attach build N, set "What's New" and the review
+                                            information, and submit it for App Review. The version is
+                                            released automatically once approved. --dry-run only prints
+                                            what would be done.
 
 Environment: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH (path to AuthKey_XXXX.p8).
 Optional: ASC_REVIEW_FIRST_NAME, ASC_REVIEW_LAST_NAME, ASC_REVIEW_EMAIL, ASC_REVIEW_PHONE (+81 ...).
@@ -98,7 +106,18 @@ def project_config(path="project.yml"):
         if target in ((s.get("build", {}) or {}).get("targets", {}) or {}):
             scheme = name
             break
-    return {"PROJECT_NAME": project, "SCHEME": scheme, "APP_TARGET": target, "BUNDLE_ID": bundle_id}
+
+    # MARKETING_VERSION: the target's settings win over the project's.
+    version = ""
+    for block in (settings, spec.get("settings", {}) or {}):
+        for scope in ((block.get("base", {}) or {}), block):
+            if scope.get("MARKETING_VERSION"):
+                version = str(scope["MARKETING_VERSION"])
+                break
+        if version:
+            break
+    return {"PROJECT_NAME": project, "SCHEME": scheme, "APP_TARGET": target, "BUNDLE_ID": bundle_id,
+            "MARKETING_VERSION": version}
 
 
 # --- team id ---------------------------------------------------------------
@@ -237,7 +256,7 @@ REVIEW_NOTES_PATH = "store/review_notes.txt"
 EDITABLE_STATES = {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED", "INVALID_BINARY"}
 
 
-def set_review_details(app_id):
+def set_review_details(app_id, version=None):
     """Fill in App Review information on the version being prepared. Skips quietly if not configured."""
     attrs = {key: os.environ[env] for key, env in REVIEW_ENV.items() if os.environ.get(env)}
     if len(attrs) < len(REVIEW_ENV):
@@ -248,8 +267,9 @@ def set_review_details(app_id):
             notes = f.read().strip()
         if notes:
             attrs["notes"] = notes
-    versions = call("GET", f"/v1/apps/{app_id}/appStoreVersions", {"filter[platform]": "IOS", "limit": 10})["data"]
-    version = next((v for v in versions if v["attributes"]["appStoreState"] in EDITABLE_STATES), None)
+    if version is None:
+        versions = call("GET", f"/v1/apps/{app_id}/appStoreVersions", {"filter[platform]": "IOS", "limit": 10})["data"]
+        version = next((v for v in versions if v["attributes"]["appStoreState"] in EDITABLE_STATES), None)
     if version is None:
         log("編集できる App Store のバージョンが無いので、App Review の情報は入れません")
         return
@@ -290,6 +310,187 @@ def testflight(bundle_id, build_number, whats_new_path):
     log(f"TestFlight で配信できる状態になりました（ビルド {build_number}）")
 
 
+# --- check-version / submit -------------------------------------------------
+
+# A version in one of these states is approved (or past it); its version number is closed for new builds.
+APPROVED_STATES = {
+    "PENDING_APPLE_RELEASE", "PENDING_DEVELOPER_RELEASE", "PROCESSING_FOR_APP_STORE", "READY_FOR_SALE",
+    "PREORDER_READY_FOR_SALE", "REPLACED_WITH_NEW_VERSION", "DEVELOPER_REMOVED_FROM_SALE", "REMOVED_FROM_SALE",
+    "ACCEPTED", "READY_FOR_DISTRIBUTION",
+}
+# Submitted and waiting for or in review.
+IN_REVIEW_STATES = {"WAITING_FOR_REVIEW", "IN_REVIEW"}
+
+
+def version_key(text):
+    """ "1.10.2" -> (1, 10, 2), so versions compare as numbers."""
+    try:
+        return tuple(int(part) for part in text.split("."))
+    except ValueError:
+        sys.exit(f"バージョン番号の形式が読めません: {text}")
+
+
+def app_versions(app_id):
+    return call("GET", f"/v1/apps/{app_id}/appStoreVersions", {"filter[platform]": "IOS", "limit": 50})["data"]
+
+
+def require_app(bundle_id):
+    app = find_app(bundle_id)
+    if app is None:
+        sys.exit(f"アプリが見つかりません: {bundle_id}")
+    return app
+
+
+def check_version(bundle_id, version_string):
+    if not version_string:
+        sys.exit("project.yml に MARKETING_VERSION がありません")
+    app = require_app(bundle_id)
+    approved = [v["attributes"]["versionString"] for v in app_versions(app["id"])
+                if v["attributes"]["appStoreState"] in APPROVED_STATES]
+    latest = max(approved, key=version_key, default=None)
+    if latest and version_key(version_string) <= version_key(latest):
+        sys.exit(f"バージョン {version_string} は、審査を通ったバージョン {latest} より上げる必要があります。"
+                 " project.yml の MARKETING_VERSION を上げてください。")
+    log(f"バージョン {version_string}: OK" + (f"（審査を通った最新は {latest}）" if latest else ""))
+
+
+class Changes:
+    """Sends changes to App Store Connect, or only prints them with --dry-run."""
+
+    def __init__(self, dry_run):
+        self.dry_run = dry_run
+
+    def send(self, description, method, path, body):
+        if self.dry_run:
+            log(f"[dry-run] 実行すると → {description}")
+            return None
+        result = call(method, path, body=body)
+        log(description)
+        return result
+
+
+def find_build(app_id, build_number, dry_run):
+    if not dry_run:
+        return wait_for_build(app_id, build_number)
+    builds = call("GET", "/v1/builds", {"filter[app]": app_id, "filter[version]": build_number, "limit": 1}).get("data", [])
+    if not builds:
+        sys.exit(f"ビルド {build_number} が App Store Connect にありません。")
+    state = builds[0]["attributes"].get("processingState")
+    log(f"ビルド {build_number}: {state}")
+    return builds[0]
+
+
+def prepare_store_version(app_id, version_string, changes):
+    """The App Store version to submit: the one with this number, else the one being edited (renamed), else a new one."""
+    versions = app_versions(app_id)
+    same = next((v for v in versions if v["attributes"]["versionString"] == version_string), None)
+    if same:
+        state = same["attributes"]["appStoreState"]
+        if state in IN_REVIEW_STATES:
+            log(f"バージョン {version_string} はもう審査に出ています（{state}）。")
+            sys.exit(0)
+        if state not in EDITABLE_STATES:
+            sys.exit(f"バージョン {version_string} は編集できない状態です（{state}）。project.yml のバージョンを上げてください。")
+        log(f"編集中のバージョン {version_string} を使います（{state}）")
+        if same["attributes"].get("releaseType") != "AFTER_APPROVAL":
+            changes.send("審査を通ったら自動で公開する設定にしました", "PATCH", f"/v1/appStoreVersions/{same['id']}",
+                         {"data": {"type": "appStoreVersions", "id": same["id"],
+                                   "attributes": {"releaseType": "AFTER_APPROVAL"}}})
+        return same
+
+    editing = next((v for v in versions if v["attributes"]["appStoreState"] in EDITABLE_STATES), None)
+    if editing:
+        old = editing["attributes"]["versionString"]
+        changes.send(f"編集中のバージョン {old} を {version_string} に変えました", "PATCH",
+                     f"/v1/appStoreVersions/{editing['id']}",
+                     {"data": {"type": "appStoreVersions", "id": editing["id"],
+                               "attributes": {"versionString": version_string, "releaseType": "AFTER_APPROVAL"}}})
+        return editing
+
+    created = changes.send(f"App Store のバージョン {version_string} を作りました", "POST", "/v1/appStoreVersions",
+                           {"data": {"type": "appStoreVersions",
+                                     "attributes": {"platform": "IOS", "versionString": version_string,
+                                                    "releaseType": "AFTER_APPROVAL"},
+                                     "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}})
+    return created["data"] if created else None
+
+
+def set_store_whats_new(version, text, changes):
+    """"What's New" on every language of the version (the apps are Japanese only, so usually just ja)."""
+    if version is None:
+        log("[dry-run] 「このバージョンの新機能」を入れます")
+        return
+    localizations = call("GET", f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations").get("data", [])
+    if not localizations:
+        sys.exit("このバージョンに言語の情報がありません。App Store Connect で説明文などを入れてください。")
+    for loc in localizations:
+        changes.send(f"「このバージョンの新機能」を入れました（{loc['attributes']['locale']}）", "PATCH",
+                     f"/v1/appStoreVersionLocalizations/{loc['id']}",
+                     {"data": {"type": "appStoreVersionLocalizations", "id": loc["id"],
+                               "attributes": {"whatsNew": text}}})
+
+
+def submit_for_review(app_id, version, changes):
+    """Puts the version in a review submission (reusing an open one) and submits it."""
+    open_ones = call("GET", "/v1/reviewSubmissions", {
+        "filter[app]": app_id, "filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW", "limit": 5}).get("data", [])
+    if open_ones:
+        submission = open_ones[0]
+        log("作りかけの審査提出を使います")
+    else:
+        created = changes.send("審査提出を作りました", "POST", "/v1/reviewSubmissions",
+                               {"data": {"type": "reviewSubmissions", "attributes": {"platform": "IOS"},
+                                         "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}})
+        submission = created["data"] if created else None
+
+    included = False
+    if submission is not None and version is not None:
+        items = call("GET", f"/v1/reviewSubmissions/{submission['id']}/items", {"include": "appStoreVersion"}).get("data", [])
+        included = any(((i.get("relationships", {}).get("appStoreVersion", {}) or {}).get("data") or {}).get("id")
+                       == version["id"] for i in items)
+    if not included:
+        changes.send("バージョンを審査提出に入れました", "POST", "/v1/reviewSubmissionItems",
+                     {"data": {"type": "reviewSubmissionItems", "relationships": {
+                         "reviewSubmission": {"data": {"type": "reviewSubmissions",
+                                                       "id": submission["id"] if submission else "new"}},
+                         "appStoreVersion": {"data": {"type": "appStoreVersions",
+                                                      "id": version["id"] if version else "new"}}}}})
+    changes.send("審査に提出しました", "PATCH", f"/v1/reviewSubmissions/{submission['id'] if submission else 'new'}",
+                 {"data": {"type": "reviewSubmissions", "id": submission["id"] if submission else "new",
+                           "attributes": {"submitted": True}}})
+
+
+def submit(bundle_id, build_number, version_string, whats_new_path, dry_run):
+    with open(whats_new_path, encoding="utf-8") as f:
+        whats_new = f.read().strip()
+    if not whats_new:
+        sys.exit(f"{whats_new_path} が空です。「このバージョンの新機能」に入れる文章が必要です。")
+    check_version(bundle_id, version_string)
+    app = require_app(bundle_id)
+    changes = Changes(dry_run)
+
+    build = find_build(app["id"], build_number, dry_run)
+    version = prepare_store_version(app["id"], version_string, changes)
+    if version is not None and not dry_run:
+        # Read it again: renaming or creating may have changed what the API returns.
+        version = call("GET", f"/v1/appStoreVersions/{version['id']}")["data"]
+
+    target = version["id"] if version else "new"
+    changes.send(f"ビルド {build_number} をバージョン {version_string} に紐づけました", "PATCH",
+                 f"/v1/appStoreVersions/{target}/relationships/build",
+                 {"data": {"type": "builds", "id": build["id"]}})
+    set_store_whats_new(version, whats_new, changes)
+    if dry_run:
+        log("[dry-run] App Review の連絡先と審査メモを入れます")
+    else:
+        set_review_details(app["id"], version)
+    submit_for_review(app["id"], version, changes)
+    if dry_run:
+        log(f"[dry-run] ここまでの内容で、バージョン {version_string}（ビルド {build_number}）を審査に出します。何も変えていません。")
+    else:
+        log(f"バージョン {version_string}（ビルド {build_number}）を審査に出しました。審査を通ると自動で公開されます。")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -304,6 +505,15 @@ def main():
     t.add_argument("--whats-new")
     r = sub.add_parser("review")
     r.add_argument("--bundle-id", required=True)
+    c = sub.add_parser("check-version")
+    c.add_argument("--bundle-id", required=True)
+    c.add_argument("--version", required=True)
+    s = sub.add_parser("submit")
+    s.add_argument("--bundle-id", required=True)
+    s.add_argument("--build-number", required=True)
+    s.add_argument("--version", required=True)
+    s.add_argument("--whats-new", required=True)
+    s.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
     if args.command == "config":
@@ -324,6 +534,10 @@ def main():
             testflight(args.bundle_id, args.build_number, args.whats_new)
         elif args.command == "review":
             review(args.bundle_id)
+        elif args.command == "check-version":
+            check_version(args.bundle_id, args.version)
+        elif args.command == "submit":
+            submit(args.bundle_id, args.build_number, args.version, args.whats_new, args.dry_run)
     except ApiError as e:
         sys.exit(f"App Store Connect API エラー: {e}")
 
