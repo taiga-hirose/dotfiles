@@ -14,12 +14,19 @@ Commands:
                                             notes (store/review_notes.txt) on the editable App Store version.
   check-version --bundle-id ID --version V  Stop if V is not higher than a version already approved
                                             (App Store Connect refuses builds for a closed version).
+  listing    --bundle-id ID --version V --file FILE [--dry-run]
+                                            Create or update one language of the store page (e.g. English) from
+                                            a JSON file: locale, name, subtitle, privacyPolicyUrl (app info) and
+                                            description, keywords, promotionalText, supportUrl, marketingUrl
+                                            (version). Creates App Store version V if needed.
   submit     --bundle-id ID --build-number N --version V --whats-new FILE [--dry-run]
                                             Get App Store version V ready (create it, or reuse the one being
                                             edited), attach build N, set "What's New" and the review
                                             information, and submit it for App Review. The version is
                                             released automatically once approved. --dry-run only prints
                                             what would be done.
+                                            If FILE has a "## What's New (English)" heading, the text above it
+                                            goes to Japanese and the text under it to the other languages.
 
 Environment: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH (path to AuthKey_XXXX.p8).
 Optional: ASC_REVIEW_FIRST_NAME, ASC_REVIEW_LAST_NAME, ASC_REVIEW_EMAIL, ASC_REVIEW_PHONE (+81 ...).
@@ -302,7 +309,7 @@ def testflight(bundle_id, build_number, whats_new_path):
     build = wait_for_build(app["id"], build_number)
     if whats_new_path:
         with open(whats_new_path, encoding="utf-8") as f:
-            text = f.read().strip()
+            text = split_whats_new(f.read())[0]  # TestFlight testers read the Japanese part
         if text:
             set_whats_new(build["id"], text)
     ensure_internal_group(app["id"], build["id"])
@@ -415,19 +422,108 @@ def prepare_store_version(app_id, version_string, changes):
     return created["data"] if created else None
 
 
+EN_WHATS_NEW_HEADING = "## What's New (English)"
+
+
+def split_whats_new(text):
+    """(Japanese, English or None): the English part is the section under EN_WHATS_NEW_HEADING."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() == EN_WHATS_NEW_HEADING:
+            en = []
+            for nxt in lines[i + 1:]:
+                if nxt.startswith("#"):
+                    break
+                en.append(nxt)
+            return "\n".join(lines[:i]).strip(), "\n".join(en).strip() or None
+    return text.strip(), None
+
+
 def set_store_whats_new(version, text, changes):
-    """"What's New" on every language of the version (the apps are Japanese only, so usually just ja)."""
+    """"What's New" on every language of the version: Japanese text for ja, the English section
+    (if the file has one) for the others."""
+    ja_text, en_text = split_whats_new(text)
     if version is None:
-        log("[dry-run] 「このバージョンの新機能」を入れます")
+        log("[dry-run] 「このバージョンの新機能」を入れます" + ("（英語の欄あり）" if en_text else ""))
         return
     localizations = call("GET", f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations").get("data", [])
     if not localizations:
         sys.exit("このバージョンに言語の情報がありません。App Store Connect で説明文などを入れてください。")
     for loc in localizations:
-        changes.send(f"「このバージョンの新機能」を入れました（{loc['attributes']['locale']}）", "PATCH",
+        locale = loc["attributes"]["locale"]
+        body = ja_text if locale.startswith("ja") or not en_text else en_text
+        changes.send(f"「このバージョンの新機能」を入れました（{locale}）", "PATCH",
                      f"/v1/appStoreVersionLocalizations/{loc['id']}",
                      {"data": {"type": "appStoreVersionLocalizations", "id": loc["id"],
-                               "attributes": {"whatsNew": text}}})
+                               "attributes": {"whatsNew": body}}})
+
+
+APP_INFO_FIELDS = ("name", "subtitle", "privacyPolicyUrl")
+VERSION_FIELDS = ("description", "keywords", "promotionalText", "supportUrl", "marketingUrl")
+LISTING_LIMITS = {"name": 30, "subtitle": 30, "promotionalText": 170, "keywords": 100, "description": 4000}
+
+
+def read_listing(path):
+    with open(path, encoding="utf-8") as f:
+        spec = json.load(f)
+    if not spec.get("locale"):
+        sys.exit(f"{path}: \"locale\"（例: en-US）が必要です")
+    for key, limit in LISTING_LIMITS.items():
+        if len(spec.get(key) or "") > limit:
+            sys.exit(f"{path}: {key} が {len(spec[key])} 文字です（{limit} 文字まで）")
+    return spec
+
+
+def editable_app_info(app_id):
+    infos = call("GET", f"/v1/apps/{app_id}/appInfos").get("data", [])
+    for info in infos:
+        attrs = info["attributes"]
+        if (attrs.get("state") or attrs.get("appStoreState")) in EDITABLE_STATES:
+            return info
+    states = ", ".join(str(i["attributes"].get("state")) for i in infos)
+    sys.exit(f"編集できる App 情報がありません（{states}）。審査中のバージョンがあれば、終わってから実行してください。")
+
+
+def upsert_localization(kind, parent_type, parent_id, locale, want, changes):
+    """Create or update one localization (kind = appInfoLocalizations / appStoreVersionLocalizations)."""
+    current = call("GET", f"/v1/{parent_type}/{parent_id}/{kind}").get("data", [])
+    loc = next((l for l in current if l["attributes"]["locale"] == locale), None)
+    if loc:
+        diff = {k: v for k, v in want.items() if loc["attributes"].get(k) != v}
+        if not diff:
+            log(f"{kind}（{locale}）: 変更なし")
+            return
+        changes.send(f"{kind}（{locale}）を更新しました: {', '.join(sorted(diff))}", "PATCH",
+                     f"/v1/{kind}/{loc['id']}", {"data": {"type": kind, "id": loc["id"], "attributes": diff}})
+        return
+    relationship = "appInfo" if parent_type == "appInfos" else "appStoreVersion"
+    changes.send(f"{kind}（{locale}）を作りました: {', '.join(sorted(want))}", "POST", f"/v1/{kind}",
+                 {"data": {"type": kind, "attributes": dict(want, locale=locale),
+                           "relationships": {relationship: {"data": {"type": parent_type, "id": parent_id}}}}})
+
+
+def listing(bundle_id, version_string, path, dry_run):
+    spec = read_listing(path)
+    locale = spec["locale"]
+    app = require_app(bundle_id)
+    changes = Changes(dry_run)
+    for key in APP_INFO_FIELDS + VERSION_FIELDS:
+        if spec.get(key):
+            text = spec[key].replace("\n", " ")
+            log(f"  {key}（{len(spec[key])} 文字）: {text[:60]}" + ("…" if len(text) > 60 else ""))
+
+    # The app info becomes editable only once there is a version being prepared, so do the version first.
+    version = prepare_store_version(app["id"], version_string, changes)
+    if version is None:
+        log(f"[dry-run] 実行すると → バージョン {version_string} の {locale} に名前・説明文などを入れます")
+    else:
+        info = editable_app_info(app["id"])
+        upsert_localization("appInfoLocalizations", "appInfos", info["id"], locale,
+                            {k: spec[k] for k in APP_INFO_FIELDS if spec.get(k)}, changes)
+        upsert_localization("appStoreVersionLocalizations", "appStoreVersions", version["id"], locale,
+                            {k: spec[k] for k in VERSION_FIELDS if spec.get(k)}, changes)
+    log("[dry-run] 何も変えていません。" if dry_run else
+        f"{locale} のストアページを入れました。スクリーンショットは App Store Connect の画面で入れてください。")
 
 
 def submit_for_review(app_id, version, changes):
@@ -508,6 +604,11 @@ def main():
     c = sub.add_parser("check-version")
     c.add_argument("--bundle-id", required=True)
     c.add_argument("--version", required=True)
+    lst = sub.add_parser("listing")
+    lst.add_argument("--bundle-id", required=True)
+    lst.add_argument("--version", required=True)
+    lst.add_argument("--file", required=True)
+    lst.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("submit")
     s.add_argument("--bundle-id", required=True)
     s.add_argument("--build-number", required=True)
@@ -536,6 +637,8 @@ def main():
             review(args.bundle_id)
         elif args.command == "check-version":
             check_version(args.bundle_id, args.version)
+        elif args.command == "listing":
+            listing(args.bundle_id, args.version, args.file, args.dry_run)
         elif args.command == "submit":
             submit(args.bundle_id, args.build_number, args.version, args.whats_new, args.dry_run)
     except ApiError as e:

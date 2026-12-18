@@ -4,7 +4,8 @@
 # Project name, scheme and bundle ID are read from project.yml.
 #
 # Usage: scripts/release.sh [--submit] [--whats-new FILE]
-#   --whats-new FILE  Text for TestFlight "What to Test" and, with --submit, the App Store "What's New" (Japanese).
+#   --whats-new FILE  Text for TestFlight "What to Test" and, with --submit, the App Store "What's New" (Japanese;
+#                     an "## What's New (English)" section in FILE goes to the other languages).
 #   --submit          After TestFlight, submit the version (MARKETING_VERSION in project.yml) for App Review.
 #                     Needs --whats-new. Released automatically once approved.
 #
