@@ -25,6 +25,8 @@ Commands:
                                             information, and submit it for App Review. The version is
                                             released automatically once approved. --dry-run only prints
                                             what would be done.
+                                            If an earlier run stopped right before submitting (the version is
+                                            READY_FOR_REVIEW with build N), run it again: it only submits.
                                             If FILE has a "## What's New (English)" heading, the text above it
                                             goes to Japanese and the text under it to the other languages.
 
@@ -64,21 +66,37 @@ def token():
     return jwt.encode(payload, key, algorithm="ES256", headers={"kid": os.environ["ASC_KEY_ID"], "typ": "JWT"})
 
 
+REQUEST_TIMEOUT = 60       # seconds for one request (App Store Connect sometimes stalls)
+RETRY_WAITS = (5, 15, 45)  # seconds to wait before each retry
+
+
 def call(method, path, params=None, body=None):
+    """One API request. GET and PATCH (safe to repeat) are retried on timeouts, network errors and
+    429 / 5xx; POST is sent once so nothing gets created twice."""
     url = API + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("Authorization", "Bearer " + token())
-    if data is not None:
-        req.add_header("Content-Type", "application/json")
-    try:
-        with urllib.request.urlopen(req) as res:
-            raw = res.read()
-            return json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as e:
-        raise ApiError(e.code, e.read().decode(errors="replace")) from None
+    waits = RETRY_WAITS if method in ("GET", "PATCH") else ()
+    for attempt in range(len(waits) + 1):
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Authorization", "Bearer " + token())
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as res:
+                raw = res.read()
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            error = ApiError(e.code, e.read().decode(errors="replace"))
+            if e.code != 429 and e.code < 500:
+                raise error from None
+        except (TimeoutError, urllib.error.URLError, ConnectionError) as e:
+            error = e
+        if attempt == len(waits):
+            raise error
+        log(f"App Store Connect への通信に失敗しました（{error}）。{waits[attempt]} 秒後にやり直します")
+        time.sleep(waits[attempt])
 
 
 def log(message):
@@ -327,6 +345,9 @@ APPROVED_STATES = {
 }
 # Submitted and waiting for or in review.
 IN_REVIEW_STATES = {"WAITING_FOR_REVIEW", "IN_REVIEW"}
+# In a review submission that was never sent (an earlier `submit` stopped right before the last step).
+# It can no longer be edited, but it can be submitted as it is.
+UNSENT_STATES = {"READY_FOR_REVIEW"}
 
 
 def version_key(text):
@@ -566,6 +587,18 @@ def submit(bundle_id, build_number, version_string, whats_new_path, dry_run):
     changes = Changes(dry_run)
 
     build = find_build(app["id"], build_number, dry_run)
+    same = next((v for v in app_versions(app["id"]) if v["attributes"]["versionString"] == version_string), None)
+    if same and same["attributes"]["appStoreState"] in UNSENT_STATES:
+        # An earlier run stopped before sending: finish it, as long as it has the same build
+        attached = call("GET", f"/v1/appStoreVersions/{same['id']}/build").get("data") or {}
+        if attached.get("id") != build["id"]:
+            sys.exit(f"バージョン {version_string} は 別のビルド（{(attached.get('attributes') or {}).get('version')}）で"
+                     " 審査提出が作りかけです。App Store Connect の画面で その提出を取り消してから やり直してください。")
+        log(f"バージョン {version_string} は 前回 提出の直前で止まっていました。そのまま審査に出します")
+        submit_for_review(app["id"], same, changes)
+        log("[dry-run] 何も変えていません。" if dry_run else
+            f"バージョン {version_string}（ビルド {build_number}）を審査に出しました。審査を通ると自動で公開されます。")
+        return
     version = prepare_store_version(app["id"], version_string, changes)
     if version is not None and not dry_run:
         # Read it again: renaming or creating may have changed what the API returns.
