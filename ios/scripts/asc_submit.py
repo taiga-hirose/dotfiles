@@ -19,6 +19,12 @@ Commands:
                                             a JSON file: locale, name, subtitle, privacyPolicyUrl (app info) and
                                             description, keywords, promotionalText, supportUrl, marketingUrl
                                             (version). Creates App Store version V if needed.
+  screenshots --bundle-id ID --version V --dir DIR [--dry-run]
+                                            Make the store page show the images in DIR (e.g. store/screenshots):
+                                            DIR/<locale>/*.png or *.jpg, shown in file name order. The device size
+                                            is found from the pixel size; if a size fits several, use
+                                            DIR/<locale>/<placement group>/. Languages and device sizes with no
+                                            files in DIR are left alone. Creates App Store version V if needed.
   submit     --bundle-id ID --build-number N --version V --whats-new FILE [--dry-run]
                                             Get App Store version V ready (create it, or reuse the one being
                                             edited), attach build N, set "What's New" and the review
@@ -36,6 +42,7 @@ Requires: pyjwt, cryptography, pyyaml.
 """
 import argparse
 import base64
+import hashlib
 import json
 import os
 import plistlib
@@ -544,7 +551,229 @@ def listing(bundle_id, version_string, path, dry_run):
         upsert_localization("appStoreVersionLocalizations", "appStoreVersions", version["id"], locale,
                             {k: spec[k] for k in VERSION_FIELDS if spec.get(k)}, changes)
     log("[dry-run] 何も変えていません。" if dry_run else
-        f"{locale} のストアページを入れました。スクリーンショットは App Store Connect の画面で入れてください。")
+        f"{locale} のストアページを入れました。スクリーンショットは screenshots コマンドで入れてください。")
+
+
+# --- screenshots ------------------------------------------------------------
+# Uses the App Asset Library (App Store Connect API 4.5+): upload an image once, then place it on each language.
+# The older appScreenshotSets / appScreenshots resources are deprecated.
+
+SCREENSHOT_EXTENSIONS = (".png", ".jpg", ".jpeg")
+SCREENSHOTS_PER_GROUP = 10                               # Apple's limit per language and device size
+ASSET_UPLOADING = {"AWAITING_UPLOAD", "UPLOAD_COMPLETE"}  # not processed yet
+ASSET_UNUSABLE = {"AWAITING_UPLOAD", "FAILED", "ARCHIVED"}
+ASSET_TIMEOUT = 10 * 60
+
+
+def image_info(path):
+    """(width, height, has_alpha) of a PNG or JPEG, read from the file itself."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+        return width, height, data[25] in (4, 6) or b"tRNS" in data[:data.find(b"IDAT")]
+    if data[:2] == b"\xff\xd8":
+        pos = 2
+        while pos + 9 < len(data) and data[pos] == 0xFF:
+            marker = data[pos + 1]
+            if marker == 0xFF:  # padding
+                pos += 1
+                continue
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                return int.from_bytes(data[pos + 7:pos + 9], "big"), int.from_bytes(data[pos + 5:pos + 7], "big"), False
+            pos += 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
+    sys.exit(f"{path}: PNG か JPEG として読めません")
+
+
+def screenshot_groups():
+    """[(placement group, width, height)] accepted for screenshots, from Apple's reference data."""
+    ref = call("GET", "/v1/appAssetLibraryRefData",
+               {"fields[appAssetLibraryRefData]": "imageSpecs,placementTypes"})["data"][0]["attributes"]
+    specs = {s["specId"]: s["dimensions"] for s in ref["imageSpecs"]}
+    return [(m["placementGroupId"], specs[i]["minWidth"], specs[i]["minHeight"])
+            for t in ref["placementTypes"] if t["placementTypeId"] == "APP_SCREENSHOT"
+            for m in t["specMappings"] for i in m["specs"] if i in specs]
+
+
+def read_screenshots(directory):
+    """{locale: {placement group: [(path, reference name)]}}, checked before anything is changed."""
+    if not os.path.isdir(directory):
+        sys.exit(f"スクリーンショットのフォルダがありません: {directory}")
+    accepted = screenshot_groups()
+    plan, errors = {}, []
+    for locale in sorted(os.listdir(directory)):
+        root = os.path.join(directory, locale)
+        if locale.startswith(".") or not os.path.isdir(root):
+            continue
+        for folder, subfolders, names in os.walk(root):
+            subfolders.sort()
+            forced = os.path.relpath(folder, root)  # "." or the name of a placement group
+            for name in sorted(names):
+                if name.startswith(".") or not name.lower().endswith(SCREENSHOT_EXTENSIONS):
+                    continue
+                path = os.path.join(folder, name)
+                width, height, alpha = image_info(path)
+                groups = sorted({g for g, w, h in accepted if (w, h) == (width, height)})
+                if forced != ".":
+                    if forced not in {g for g, _, _ in accepted}:
+                        errors.append(f"{path}: フォルダ名 {forced} は端末の枠の名前ではありません")
+                        continue
+                    groups = [g for g in groups if g == forced]
+                if alpha:
+                    errors.append(f"{path}: 透過（アルファチャンネル）つきの画像は使えません")
+                if not groups:
+                    errors.append(f"{path}: {width}x{height} は受け付けられないサイズです")
+                elif len(groups) > 1:
+                    errors.append(f"{path}: {width}x{height} は複数の枠に合います。{locale}/<枠の名前>/ に入れてください"
+                                  f"（{', '.join(groups)}）")
+                else:
+                    with open(path, "rb") as f:
+                        digest = hashlib.sha256(f.read()).hexdigest()[:16]
+                    files = plan.setdefault(locale, {}).setdefault(groups[0], [])
+                    if f"screenshot-{digest}" in [reference for _, reference in files]:
+                        errors.append(f"{path}: 同じ画像が 2 枚あります")
+                    files.append((path, f"screenshot-{digest}"))
+    for locale, groups in plan.items():
+        for group, files in groups.items():
+            if len(files) > SCREENSHOTS_PER_GROUP:
+                errors.append(f"{locale} / {group}: {len(files)} 枚あります（{SCREENSHOTS_PER_GROUP} 枚まで）")
+    if errors:
+        sys.exit("スクリーンショットに問題があります。何も変えていません。\n  " + "\n  ".join(errors))
+    if not plan:
+        sys.exit(f"{directory} にスクリーンショットがありません（{directory}/ja/01.png のように置いてください）")
+    return plan
+
+
+def upload_part(operation, data):
+    """Send one part to Apple's storage. The URL is already signed, so the API token must not be sent."""
+    part = data[operation["offset"]:operation["offset"] + operation["length"]]
+    headers = {h["name"]: h["value"] for h in operation.get("requestHeaders") or []}
+    for wait in RETRY_WAITS + (None,):
+        req = urllib.request.Request(operation["url"], data=part, method=operation["method"], headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT * 5):
+                return
+        except urllib.error.HTTPError as e:
+            if wait is None or (e.code != 429 and e.code < 500):
+                raise ApiError(e.code, e.read().decode(errors="replace")) from None
+        except (TimeoutError, urllib.error.URLError, ConnectionError):
+            if wait is None:
+                raise
+        time.sleep(wait)
+
+
+def ensure_images(app_id, files):
+    """{reference name: library image ID}. Uploads only the images that the library doesn't have yet."""
+    library = call("GET", f"/v1/apps/{app_id}/assetLibrary")["data"]["id"]
+    ids, waiting = {}, {}
+    for path, reference in files:
+        if reference in ids:
+            continue
+        found = call("GET", f"/v1/appAssetLibraries/{library}/images", {"filter[referenceName]": reference})["data"]
+        usable = next((i for i in found if i["attributes"].get("referenceName") == reference
+                       and i["attributes"]["state"] not in ASSET_UNUSABLE), None)
+        if usable:
+            ids[reference] = usable["id"]
+            waiting[usable["id"]] = path
+            continue
+        with open(path, "rb") as f:
+            data = f.read()
+        image = call("POST", "/v1/appAssetLibraryImages", body={"data": {
+            "type": "appAssetLibraryImages",
+            "attributes": {"fileName": os.path.basename(path), "fileSize": len(data),
+                           "category": "APP_SCREENSHOTS_AND_PREVIEWS", "referenceName": reference},
+            "relationships": {"assetLibrary": {"data": {"type": "appAssetLibraries", "id": library}}}}})["data"]
+        for operation in image["attributes"]["uploadOperations"]:
+            upload_part(operation, data)
+        call("PATCH", f"/v1/appAssetLibraryImages/{image['id']}", body={"data": {
+            "type": "appAssetLibraryImages", "id": image["id"], "attributes": {"uploaded": True}}})
+        log(f"アップロードしました: {path}")
+        ids[reference] = image["id"]
+        waiting[image["id"]] = path
+
+    deadline = time.time() + ASSET_TIMEOUT
+    while waiting:
+        for image_id, path in list(waiting.items()):
+            attrs = call("GET", f"/v1/appAssetLibraryImages/{image_id}")["data"]["attributes"]
+            if attrs["state"] == "FAILED":
+                sys.exit(f"{path}: App Store Connect が画像を受け付けませんでした（{attrs.get('stateDetails')}）")
+            if attrs["state"] not in ASSET_UPLOADING:
+                del waiting[image_id]
+        if waiting:
+            if time.time() > deadline:
+                sys.exit("画像の処理が終わりません。しばらくしてから もう一度実行してください（続きから再開します）。")
+            time.sleep(5)
+    return ids
+
+
+def current_screenshots(localization_id):
+    """{placement group: [(placement ID, reference name)]} in display order."""
+    res = call("GET", f"/v1/appStoreVersionLocalizations/{localization_id}/placements", {
+        "filter[placementType]": "APP_SCREENSHOT", "sort": "placementGroupPosition", "include": "image", "limit": 200})
+    names = {i["id"]: i["attributes"].get("referenceName") for i in res.get("included", [])}
+    current = {}
+    for p in res["data"]:
+        image = ((p.get("relationships", {}).get("image") or {}).get("data") or {}).get("id")
+        current.setdefault(p["attributes"]["placementGroup"], []).append((p["id"], names.get(image)))
+    return current
+
+
+def place_screenshots(localization_id, group, current, files, ids):
+    """Make one device size of one language show exactly these files, in this order."""
+    target = {"appStoreVersionLocalization": {"data": {"type": "appStoreVersionLocalizations", "id": localization_id}}}
+    wanted = [reference for _, reference in files]
+    placed = {}
+    for placement_id, reference in current:
+        if reference in wanted and reference not in placed:
+            placed[reference] = placement_id
+        else:  # only leaves the page; the image stays in the library
+            call("DELETE", f"/v1/appAssetLibraryPlacements/{placement_id}")
+    for reference in wanted:
+        if reference not in placed:
+            placed[reference] = call("POST", "/v1/appAssetLibraryPlacements", body={"data": {
+                "type": "appAssetLibraryPlacements",
+                "attributes": {"placementType": "APP_SCREENSHOT", "placementGroup": group},
+                "relationships": dict(target, image={
+                    "data": {"type": "appAssetLibraryImages", "id": ids[reference]}})}})["data"]["id"]
+    call("POST", "/v1/appAssetLibraryPlacementOrderingRequests", body={"data": {
+        "type": "appAssetLibraryPlacementOrderingRequests", "attributes": {"placementGroup": group},
+        "relationships": dict(target, orderedPlacements={
+            "data": [{"type": "appAssetLibraryPlacements", "id": placed[r]} for r in wanted]})}})
+
+
+def screenshots(bundle_id, version_string, directory, dry_run):
+    app = require_app(bundle_id)
+    plan = read_screenshots(directory)
+    version = prepare_store_version(app["id"], version_string, Changes(dry_run))
+    localizations = {}
+    if version is not None:
+        localizations = {l["attributes"]["locale"]: l["id"] for l in call(
+            "GET", f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations", {"limit": 200})["data"]}
+        missing = [locale for locale in plan if locale not in localizations]
+        if missing:
+            sys.exit(f"ストアページに無い言語です: {', '.join(missing)}。先に listing で作るか、フォルダ名を直してください"
+                     f"（今ある言語: {', '.join(sorted(localizations))}）")
+
+    todo = []
+    for locale, groups in plan.items():
+        current = current_screenshots(localizations[locale]) if version is not None else {}
+        for group, files in groups.items():
+            now = current.get(group, [])
+            if [reference for _, reference in now] == [reference for _, reference in files]:
+                log(f"スクリーンショット {locale} / {group}: 変更なし（{len(files)} 枚）")
+            elif dry_run:
+                log(f"[dry-run] 実行すると → {locale} / {group} の {len(now)} 枚を、次の {len(files)} 枚に入れ替えます: "
+                    + ", ".join(os.path.basename(path) for path, _ in files))
+            else:
+                todo.append((locale, group, now, files))
+    if dry_run:
+        log("[dry-run] 何も変えていません。")
+        return
+    # Upload everything first, so a failed upload never leaves the page without screenshots.
+    ids = ensure_images(app["id"], [f for _, _, _, files in todo for f in files]) if todo else {}
+    for locale, group, now, files in todo:
+        place_screenshots(localizations[locale], group, now, files, ids)
+        log(f"スクリーンショット {locale} / {group}: {len(files)} 枚を入れました")
 
 
 def submit_for_review(app_id, version, changes):
@@ -642,6 +871,11 @@ def main():
     lst.add_argument("--version", required=True)
     lst.add_argument("--file", required=True)
     lst.add_argument("--dry-run", action="store_true")
+    sh = sub.add_parser("screenshots")
+    sh.add_argument("--bundle-id", required=True)
+    sh.add_argument("--version", required=True)
+    sh.add_argument("--dir", required=True)
+    sh.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("submit")
     s.add_argument("--bundle-id", required=True)
     s.add_argument("--build-number", required=True)
@@ -672,6 +906,8 @@ def main():
             check_version(args.bundle_id, args.version)
         elif args.command == "listing":
             listing(args.bundle_id, args.version, args.file, args.dry_run)
+        elif args.command == "screenshots":
+            screenshots(args.bundle_id, args.version, args.dir, args.dry_run)
         elif args.command == "submit":
             submit(args.bundle_id, args.build_number, args.version, args.whats_new, args.dry_run)
     except ApiError as e:

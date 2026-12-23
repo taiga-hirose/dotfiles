@@ -3,11 +3,12 @@
 # Shared by the iOS app repos; the source of truth is ios/scripts/release.sh in taiga-hirose/dotfiles.
 # Project name, scheme and bundle ID are read from project.yml.
 #
-# Usage: scripts/release.sh [--submit] [--whats-new FILE]
+# Usage: scripts/release.sh [--submit] [--whats-new FILE] [--screenshots DIR]
 #   --whats-new FILE  Text for TestFlight "What to Test" and, with --submit, the App Store "What's New" (Japanese;
 #                     an "## What's New (English)" section in FILE goes to the other languages).
 #   --submit          After TestFlight, submit the version (MARKETING_VERSION in project.yml) for App Review.
 #                     Needs --whats-new. Released automatically once approved.
+#   --screenshots DIR Replace the App Store screenshots with DIR/<locale>/*.png (see asc_submit.py screenshots).
 #
 # Needs macOS with Xcode, xcodegen and python3.
 # Credentials: ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH, from the environment or ~/.appstoreconnect/asc.env.
@@ -19,12 +20,14 @@ cd "$(dirname "$0")/.."
 
 SUBMIT=0
 WHATS_NEW=""
+SCREENSHOTS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --submit) SUBMIT=1; shift ;;
     --whats-new) WHATS_NEW="$2"; shift 2 ;;
-    -h|--help) sed -n '2,13p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --screenshots) SCREENSHOTS="$2"; shift 2 ;;
+    -h|--help) sed -n '2,14p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "不明なオプション: $1" >&2; exit 1 ;;
   esac
 done
@@ -64,6 +67,10 @@ echo "Team ID: $TEAM_ID / ビルド番号: $BUILD_NUMBER"
 $ASC prepare --bundle-id "$BUNDLE_ID" --name "$PROJECT_NAME"
 # Before the long build: an approved version number can't take new builds.
 $ASC check-version --bundle-id "$BUNDLE_ID" --version "$MARKETING_VERSION"
+if [ -n "$SCREENSHOTS" ]; then
+  # Also before the build: stop early if an image has a wrong size.
+  $ASC screenshots --bundle-id "$BUNDLE_ID" --version "$MARKETING_VERSION" --dir "$SCREENSHOTS" --dry-run
+fi
 
 xcodegen generate
 
@@ -114,6 +121,10 @@ if [ -n "$WHATS_NEW" ]; then
   TESTFLIGHT_ARGS+=(--whats-new "$WHATS_NEW")
 fi
 $ASC "${TESTFLIGHT_ARGS[@]}"
+
+if [ -n "$SCREENSHOTS" ]; then
+  $ASC screenshots --bundle-id "$BUNDLE_ID" --version "$MARKETING_VERSION" --dir "$SCREENSHOTS"
+fi
 
 if [ "$SUBMIT" = 1 ]; then
   $ASC submit --bundle-id "$BUNDLE_ID" --build-number "$BUILD_NUMBER" \
