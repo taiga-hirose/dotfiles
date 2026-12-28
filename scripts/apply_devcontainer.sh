@@ -25,7 +25,7 @@ DOTFILES_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TEMPLATE="$DOTFILES_DIR/devcontainer/devcontainer.json"
 TARGET=".devcontainer/devcontainer.json"
 TMP="$(mktemp)"
-trap 'rm -f "$TMP"' EXIT
+trap 'rm -f "$TMP" "$TMP.err"' EXIT
 failed=0
 
 for repo in "$@"; do
@@ -34,7 +34,16 @@ for repo in "$@"; do
   sed "s/__NAME__/$title/g" "$TEMPLATE" > "$TMP"
   local_sha="$(git hash-object "$TMP")"
 
-  remote_sha="$(gh api "repos/$repo/contents/$TARGET" --jq .sha 2>/dev/null || true)"
+  # On an error gh prints the error body to stdout, so only a successful call may be read as a SHA.
+  # Only a 404 means the file is missing.
+  if ! remote_sha="$(gh api "repos/$repo/contents/$TARGET" --jq .sha 2>"$TMP.err")"; then
+    if ! grep -q "HTTP 404" "$TMP.err"; then
+      echo "$repo: 今の内容を確認できないので変更しない（$(head -n 1 "$TMP.err")）" >&2
+      failed=1
+      continue
+    fi
+    remote_sha=""
+  fi
   if [ "$remote_sha" = "$local_sha" ]; then
     echo "$repo: 変更なし"
     continue
