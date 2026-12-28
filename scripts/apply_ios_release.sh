@@ -45,7 +45,16 @@ for repo in "$@"; do
   for path in "${FILES[@]}"; do
     local_file="$TEMPLATE_DIR/$path"
     local_sha="$(git hash-object "$local_file")"
-    remote_sha="$(gh api "repos/$repo/contents/$path?ref=$branch" --jq .sha 2>/dev/null || true)"
+    # On an error gh prints the error body to stdout, so only a successful call may be read as a SHA.
+    # Only a 404 means the file is missing; anything else must not lead to overwriting it.
+    if ! remote_sha="$(gh api "repos/$repo/contents/$path?ref=$branch" --jq .sha 2>"$TMP/err")"; then
+      if ! grep -q "HTTP 404" "$TMP/err"; then
+        echo "$repo: $path を確認できないので変更しない（$(head -n 1 "$TMP/err")）" >&2
+        failed=1
+        continue
+      fi
+      remote_sha=""
+    fi
     if [ "$remote_sha" = "$local_sha" ]; then
       continue
     fi
